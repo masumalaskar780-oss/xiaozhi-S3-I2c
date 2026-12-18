@@ -1,0 +1,1049 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index c2664f60..b7a0e1c4 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -97,6 +97,10 @@ if(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI)
+     set(BOARD_DIR "bread-compact-wifi")
+     set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+     set(BUILTIN_ICON_FONT font_material_symbols_14_1)
++elseif(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_SSD1327)
++    set(BOARD_DIR "bread-compact-wifi-ssd1327")
++    set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
++    set(BUILTIN_ICON_FONT font_material_symbols_14_1)
+ elseif(CONFIG_BOARD_TYPE_BREAD_COMPACT_ML307)
+     set(BOARD_DIR "bread-compact-ml307")
+     set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
+index b39e5a94..73fbd353 100644
+--- a/main/Kconfig.projbuild
++++ b/main/Kconfig.projbuild
+@@ -175,6 +175,9 @@ choice BOARD_TYPE
+     config BOARD_TYPE_BREAD_COMPACT_WIFI
+         bool "Bread Compact Wi-Fi (面包板)"
+         depends on IDF_TARGET_ESP32S3
++    config BOARD_TYPE_BREAD_COMPACT_WIFI_SSD1327
++        bool "Bread Compact Wi-Fi + SSD1327 128x96 gray OLED (custom UI)"
++        depends on IDF_TARGET_ESP32S3
+     config BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
+         bool "Bread Compact Wi-Fi + LCD (面包板)"
+         depends on IDF_TARGET_ESP32S3
+diff --git a/main/boards/bread-compact-wifi-ssd1327/bread_compact_wifi_ssd1327_board.cc b/main/boards/bread-compact-wifi-ssd1327/bread_compact_wifi_ssd1327_board.cc
+new file mode 100644
+index 00000000..36780087
+--- /dev/null
++++ b/main/boards/bread-compact-wifi-ssd1327/bread_compact_wifi_ssd1327_board.cc
+@@ -0,0 +1,80 @@
++#include "wifi_board.h"
++#include "codecs/no_audio_codec.h"
++#include "application.h"
++#include "button.h"
++#include "config.h"
++#include "ssd1327_display.h"
++
++#include <esp_log.h>
++#include <driver/i2c_master.h>
++
++#define TAG "BreadSsd1327Board"
++
++// ESP32-S3 + INMP441 + MAX98357 + SSD1327 128x96 I2C OLED
++class BreadCompactWifiSsd1327Board : public WifiBoard {
++private:
++    i2c_master_bus_handle_t display_i2c_bus_ = nullptr;
++    Display* display_ = nullptr;
++    Button boot_button_;
++
++    void InitializeDisplayI2c() {
++        i2c_master_bus_config_t bus_config = {
++            .i2c_port = (i2c_port_t)0,
++            .sda_io_num = DISPLAY_SDA_PIN,
++            .scl_io_num = DISPLAY_SCL_PIN,
++            .clk_source = I2C_CLK_SRC_DEFAULT,
++            .glitch_ignore_cnt = 7,
++            .intr_priority = 0,
++            .trans_queue_depth = 0,
++            .flags = {
++                .enable_internal_pullup = 1,
++            },
++        };
++        ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &display_i2c_bus_));
++    }
++
++    void InitializeDisplay() {
++        Ssd1327Display::Config cfg = {};
++        cfg.bus = display_i2c_bus_;
++        cfg.addr = DISPLAY_I2C_ADDR;
++        cfg.speed_hz = DISPLAY_I2C_SPEED_HZ;
++        cfg.rst = DISPLAY_RST_PIN;
++        cfg.width = DISPLAY_WIDTH;
++        cfg.height = DISPLAY_HEIGHT;
++        cfg.remap = DISPLAY_REMAP;
++        cfg.row_offset = DISPLAY_ROW_OFFSET;
++        cfg.swap_nibble = DISPLAY_SWAP_NIBBLE;
++        display_ = new Ssd1327Display(cfg);
++    }
++
++    void InitializeButtons() {
++        boot_button_.OnClick([this]() {
++            auto& app = Application::GetInstance();
++            if (app.GetDeviceState() == kDeviceStateStarting) {
++                EnterWifiConfigMode();
++                return;
++            }
++            app.ToggleChatState();
++        });
++    }
++
++public:
++    BreadCompactWifiSsd1327Board() : boot_button_(BOOT_BUTTON_GPIO) {
++        InitializeDisplayI2c();
++        InitializeDisplay();
++        InitializeButtons();
++    }
++
++    virtual AudioCodec* GetAudioCodec() override {
++        static NoAudioCodecSimplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
++            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
++            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
++        return &audio_codec;
++    }
++
++    virtual Display* GetDisplay() override {
++        return display_;
++    }
++};
++
++DECLARE_BOARD(BreadCompactWifiSsd1327Board);
+diff --git a/main/boards/bread-compact-wifi-ssd1327/config.h b/main/boards/bread-compact-wifi-ssd1327/config.h
+new file mode 100644
+index 00000000..03cb8774
+--- /dev/null
++++ b/main/boards/bread-compact-wifi-ssd1327/config.h
+@@ -0,0 +1,37 @@
++#ifndef _BOARD_CONFIG_H_
++#define _BOARD_CONFIG_H_
++
++#include <driver/gpio.h>
++
++// ---- Audio: INMP441 mic + MAX98357 amp (separate I2S buses) ----
++#define AUDIO_INPUT_SAMPLE_RATE  16000
++#define AUDIO_OUTPUT_SAMPLE_RATE 24000
++
++#define AUDIO_I2S_METHOD_SIMPLEX
++
++#define AUDIO_I2S_MIC_GPIO_WS   GPIO_NUM_4    // INMP441 WS
++#define AUDIO_I2S_MIC_GPIO_SCK  GPIO_NUM_5    // INMP441 SCK
++#define AUDIO_I2S_MIC_GPIO_DIN  GPIO_NUM_6    // INMP441 SD
++#define AUDIO_I2S_SPK_GPIO_DOUT GPIO_NUM_7    // MAX98357 DIN
++#define AUDIO_I2S_SPK_GPIO_BCLK GPIO_NUM_15   // MAX98357 BCLK
++#define AUDIO_I2S_SPK_GPIO_LRCK GPIO_NUM_16   // MAX98357 LRC
++
++// ---- Button ----
++#define BOOT_BUTTON_GPIO        GPIO_NUM_0
++
++// ---- Display: 1.32" SSD1327 128x96, 16 gray, I2C ----
++#define DISPLAY_SDA_PIN         GPIO_NUM_11   // OLED SDA (DIN)
++#define DISPLAY_SCL_PIN         GPIO_NUM_12   // OLED SCL (CLK)
++#define DISPLAY_RST_PIN         GPIO_NUM_NC   // optional: GPIO_NUM_8 if the module has RST wired
++#define DISPLAY_I2C_ADDR        0x00          // 0 = auto-detect (0x3C / 0x3D), or force 0x3C / 0x3D
++#define DISPLAY_I2C_SPEED_HZ    400000        // safe default; try 800000 or 1000000 for smoother animation
++
++#define DISPLAY_WIDTH           128
++#define DISPLAY_HEIGHT          96
++
++// If the picture is mirrored / upside down / shifted, tune these 3:
++#define DISPLAY_REMAP           0x51   // try 0x41, 0x52, 0x42
++#define DISPLAY_ROW_OFFSET      0x00   // try 0x20 if image is shifted vertically
++#define DISPLAY_SWAP_NIBBLE     false  // true if pixels look doubled / garbled
++
++#endif // _BOARD_CONFIG_H_
+diff --git a/main/boards/bread-compact-wifi-ssd1327/config.json b/main/boards/bread-compact-wifi-ssd1327/config.json
+new file mode 100644
+index 00000000..81371bdf
+--- /dev/null
++++ b/main/boards/bread-compact-wifi-ssd1327/config.json
+@@ -0,0 +1,26 @@
++{
++    "type": "bread-compact-wifi-ssd1327",
++    "target": "esp32s3",
++    "builds": [
++        {
++            "name": "bread-compact-wifi-ssd1327-s3zero",
++            "sdkconfig_append": [
++                "CONFIG_SPIRAM_MODE_QUAD=y",
++                "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
++                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\""
++            ]
++        },
++        {
++            "name": "bread-compact-wifi-ssd1327",
++            "sdkconfig_append": []
++        },
++        {
++            "name": "bread-compact-wifi-ssd1327-8mb",
++            "sdkconfig_append": [
++                "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y",
++                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/8m.csv\"",
++                "CONFIG_SPIRAM_MODE_QUAD=y"
++            ]
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.cc b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.cc
+new file mode 100644
+index 00000000..f45cf1a6
+--- /dev/null
++++ b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.cc
+@@ -0,0 +1,618 @@
++#include "ssd1327_display.h"
++
++#include <esp_heap_caps.h>
++#include <esp_log.h>
++#include <esp_timer.h>
++#include <esp_wifi.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <ctime>
++
++#include "application.h"
++#include "board.h"
++#include "device_state.h"
++#include "ssd1327_font5x7.h"
++
++#define TAG "Ssd1327Display"
++
++namespace {
++constexpr int kFrameMs = 40;          // ~25 FPS
++constexpr int kCaptionY = 82;
++constexpr int kStatusLineY = 13;
++
++inline float EaseOut(float t) {
++    t = std::min(1.0f, std::max(0.0f, t));
++    return 1.0f - (1.0f - t) * (1.0f - t);
++}
++
++bool IsAscii(const std::string& s) {
++    for (unsigned char c : s) {
++        if (c >= 0x80) return false;
++    }
++    return true;
++}
++}  // namespace
++
++// ---------------------------------------------------------------------------
++//  Construction / panel init
++// ---------------------------------------------------------------------------
++Ssd1327Display::Ssd1327Display(const Config& config) : cfg_(config) {
++    width_ = cfg_.width;
++    height_ = cfg_.height;
++    fb_size_ = static_cast<size_t>(width_) * height_ / 2;
++    mutex_ = xSemaphoreCreateMutex();
++
++    // One contiguous buffer: byte 0 = I2C "data stream" control byte (0x40), then the pixels.
++    // Rendering goes into fb_ (= tx_buf_ + 1), so a frame is pushed with a single transfer, no copy.
++    tx_buf_ = static_cast<uint8_t*>(heap_caps_malloc(fb_size_ + 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
++    if (tx_buf_ == nullptr) {
++        ESP_LOGE(TAG, "Failed to allocate framebuffer");
++        return;
++    }
++    tx_buf_[0] = 0x40;
++    fb_ = tx_buf_ + 1;
++    memset(fb_, 0, fb_size_);
++
++    if (cfg_.rst != GPIO_NUM_NC) {
++        gpio_config_t io = {};
++        io.mode = GPIO_MODE_OUTPUT;
++        io.pin_bit_mask = (1ULL << cfg_.rst);
++        ESP_ERROR_CHECK(gpio_config(&io));
++    }
++    ResetPanel();
++
++    uint8_t addr = cfg_.addr;
++    if (addr == 0) {  // auto-detect
++        const uint8_t candidates[] = {0x3C, 0x3D};
++        for (uint8_t a : candidates) {
++            if (i2c_master_probe(cfg_.bus, a, 100) == ESP_OK) {
++                addr = a;
++                break;
++            }
++        }
++        if (addr == 0) {
++            ESP_LOGE(TAG, "No SSD1327 found on I2C (tried 0x3C, 0x3D). Check SDA/SCL wiring, pull-ups, "
++                          "and that the module is in I2C mode.");
++            return;
++        }
++    }
++    ESP_LOGI(TAG, "SSD1327 I2C address 0x%02X, %lu Hz", addr, static_cast<unsigned long>(cfg_.speed_hz));
++
++    i2c_device_config_t dev = {};
++    dev.dev_addr_length = I2C_ADDR_BIT_LEN_7;
++    dev.device_address = addr;
++    dev.scl_speed_hz = cfg_.speed_hz;
++    ESP_ERROR_CHECK(i2c_master_bus_add_device(cfg_.bus, &dev, &dev_));
++
++    InitPanel();
++
++    scene_since_ms_ = esp_timer_get_time() / 1000;
++    xTaskCreate(RenderTaskEntry, "ssd1327_ui", 4096, this, 2, &task_);
++}
++
++Ssd1327Display::~Ssd1327Display() {
++    running_ = false;
++    vTaskDelay(pdMS_TO_TICKS(2 * kFrameMs + 250));
++    if (dev_) {
++        i2c_master_bus_rm_device(dev_);  // the bus itself belongs to the board
++    }
++    if (tx_buf_) heap_caps_free(tx_buf_);
++    if (mutex_) vSemaphoreDelete(mutex_);
++}
++
++void Ssd1327Display::ResetPanel() {
++    if (cfg_.rst != GPIO_NUM_NC) {
++        gpio_set_level(cfg_.rst, 1);
++        vTaskDelay(pdMS_TO_TICKS(10));
++        gpio_set_level(cfg_.rst, 0);
++        vTaskDelay(pdMS_TO_TICKS(50));
++        gpio_set_level(cfg_.rst, 1);
++    }
++    vTaskDelay(pdMS_TO_TICKS(100));  // power-up / reset settle time
++}
++
++// Command stream: control byte 0x00 followed by command + argument bytes.
++void Ssd1327Display::SendCommands(const uint8_t* cmds, size_t len) {
++    uint8_t buf[8];
++    if (dev_ == nullptr || len > sizeof(buf) - 1) return;
++    buf[0] = 0x00;
++    memcpy(buf + 1, cmds, len);
++    esp_err_t err = i2c_master_transmit(dev_, buf, len + 1, 200);
++    if (err != ESP_OK && ++err_count_ <= 3) {
++        ESP_LOGW(TAG, "I2C command write failed: %s", esp_err_to_name(err));
++    }
++}
++
++void Ssd1327Display::WriteCommand(uint8_t cmd) {
++    SendCommands(&cmd, 1);
++}
++
++void Ssd1327Display::WriteCommand(uint8_t cmd, uint8_t a) {
++    uint8_t b[2] = {cmd, a};
++    SendCommands(b, 2);
++}
++
++void Ssd1327Display::WriteCommand(uint8_t cmd, uint8_t a, uint8_t b2) {
++    uint8_t b[3] = {cmd, a, b2};
++    SendCommands(b, 3);
++}
++
++void Ssd1327Display::InitPanel() {
++    WriteCommand(0xFD, 0x12);                                  // unlock
++    WriteCommand(0xAE);                                        // display off
++    WriteCommand(0x15, 0x00, 0x3F);                            // column 0..63 (128 px)
++    WriteCommand(0x75, cfg_.row_offset, cfg_.row_offset + height_ - 1);
++    WriteCommand(0x81, contrast_);                             // contrast
++    WriteCommand(0xA0, cfg_.remap);                            // remap / orientation
++    WriteCommand(0xA1, 0x00);                                  // start line
++    WriteCommand(0xA2, 0x00);                                  // display offset
++    WriteCommand(0xA4);                                        // normal display
++    WriteCommand(0xA8, height_ - 1);                           // mux ratio
++    WriteCommand(0xAB, 0x01);                                  // internal VDD regulator
++    WriteCommand(0xB1, 0x51);                                  // phase length
++    WriteCommand(0xB3, 0x01);                                  // clock divider
++    WriteCommand(0xB6, 0x0F);                                  // second precharge
++    WriteCommand(0xBC, 0x08);                                  // precharge voltage
++    WriteCommand(0xBE, 0x07);                                  // VCOMH
++    WriteCommand(0xD5, 0x62);                                  // function selection B
++    memset(fb_, 0, fb_size_);
++    Flush();
++    WriteCommand(0xAF);                                        // display on
++}
++
++void Ssd1327Display::SetContrast(uint8_t value) {
++    if (value == contrast_) return;
++    contrast_ = value;
++    WriteCommand(0x81, value);
++}
++
++void Ssd1327Display::Flush() {
++    if (dev_ == nullptr) return;
++    const uint8_t addr_cmds[] = {0x15, 0x00, 0x3F,
++                                 0x75, cfg_.row_offset, static_cast<uint8_t>(cfg_.row_offset + height_ - 1)};
++    SendCommands(addr_cmds, sizeof(addr_cmds));
++    esp_err_t err = i2c_master_transmit(dev_, tx_buf_, fb_size_ + 1, 2000);
++    if (err != ESP_OK && ++err_count_ <= 3) {
++        ESP_LOGW(TAG, "I2C frame write failed: %s", esp_err_to_name(err));
++    }
++}
++
++bool Ssd1327Display::Lock(int timeout_ms) {
++    if (mutex_ == nullptr) return false;
++    TickType_t ticks = timeout_ms == 0 ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
++    return xSemaphoreTake(mutex_, ticks) == pdTRUE;
++}
++
++void Ssd1327Display::Unlock() {
++    if (mutex_) xSemaphoreGive(mutex_);
++}
++
++// ---------------------------------------------------------------------------
++//  Display interface (called by Xiaozhi Application)
++// ---------------------------------------------------------------------------
++void Ssd1327Display::SetStatus(const char* status) {
++    DisplayLockGuard lock(this);
++    status_ = status ? status : "";
++}
++
++void Ssd1327Display::ShowNotification(const char* notification, int duration_ms) {
++    DisplayLockGuard lock(this);
++    notification_ = notification ? notification : "";
++    notification_until_ms_ = esp_timer_get_time() / 1000 + duration_ms;
++}
++
++bool Ssd1327Display::SetEmotion(const char* emotion) {
++    if (emotion == nullptr) return false;
++    Mood m = Mood::Neutral;
++    auto is = [&](const char* s) { return strcmp(emotion, s) == 0; };
++    if (is("happy") || is("laughing") || is("funny") || is("loving") || is("winking") || is("cool") ||
++        is("relaxed") || is("delicious") || is("kissy") || is("confident") || is("silly")) {
++        m = Mood::Happy;
++    } else if (is("sad") || is("crying") || is("embarrassed")) {
++        m = Mood::Sad;
++    } else if (is("angry")) {
++        m = Mood::Angry;
++    } else if (is("surprised") || is("shocked")) {
++        m = Mood::Surprised;
++    } else if (is("thinking") || is("confused")) {
++        m = Mood::Thinking;
++    } else if (is("sleepy")) {
++        m = Mood::Sleepy;
++    }
++    DisplayLockGuard lock(this);
++    mood_ = m;
++    return true;
++}
++
++void Ssd1327Display::SetChatMessage(const char* role, const char* content) {
++    (void)role;
++    DisplayLockGuard lock(this);
++    chat_ = content ? content : "";
++}
++
++void Ssd1327Display::ClearChatMessages() {
++    DisplayLockGuard lock(this);
++    chat_.clear();
++}
++
++void Ssd1327Display::UpdateStatusBar(bool update_all) {
++    (void)update_all;  // the render task polls clock / wifi / battery itself
++}
++
++void Ssd1327Display::SetPowerSaveMode(bool on) {
++    pending_power_ = on ? 0 : 1;
++}
++
++// ---------------------------------------------------------------------------
++//  Drawing primitives (4-bit framebuffer)
++// ---------------------------------------------------------------------------
++void Ssd1327Display::Clear(uint8_t gray) {
++    gray &= 0x0F;
++    memset(fb_, (gray << 4) | gray, fb_size_);
++}
++
++void Ssd1327Display::SetPixel(int x, int y, uint8_t gray) {
++    if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
++    gray &= 0x0F;
++    size_t idx = (static_cast<size_t>(y) * width_ + x) >> 1;
++    bool hi = ((x & 1) == 0) != cfg_.swap_nibble;
++    if (hi) {
++        fb_[idx] = (fb_[idx] & 0x0F) | (gray << 4);
++    } else {
++        fb_[idx] = (fb_[idx] & 0xF0) | gray;
++    }
++}
++
++void Ssd1327Display::SetPixelMax(int x, int y, uint8_t gray) {
++    if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
++    size_t idx = (static_cast<size_t>(y) * width_ + x) >> 1;
++    bool hi = ((x & 1) == 0) != cfg_.swap_nibble;
++    uint8_t old = hi ? (fb_[idx] >> 4) : (fb_[idx] & 0x0F);
++    if (gray > old) SetPixel(x, y, gray);
++}
++
++void Ssd1327Display::FillRect(int x, int y, int w, int h, uint8_t gray) {
++    for (int j = 0; j < h; j++) {
++        for (int i = 0; i < w; i++) SetPixel(x + i, y + j, gray);
++    }
++}
++
++void Ssd1327Display::FillRoundRect(int x, int y, int w, int h, int r, uint8_t gray, bool max_blend) {
++    if (w <= 0 || h <= 0) return;
++    r = std::max(0, std::min(r, std::min(w, h) / 2));
++    for (int i = 0; i < h; i++) {
++        int inset = 0;
++        if (r > 0) {
++            float dy = -1.0f;
++            if (i < r) {
++                dy = r - i - 0.5f;
++            } else if (i >= h - r) {
++                dy = i - (h - r) + 0.5f;
++            }
++            if (dy >= 0) {
++                float span = std::max(0.0f, static_cast<float>(r) * r - dy * dy);
++                inset = r - static_cast<int>(sqrtf(span) + 0.5f);
++            }
++        }
++        for (int px = x + inset; px <= x + w - 1 - inset; px++) {
++            if (max_blend) {
++                SetPixelMax(px, y + i, gray);
++            } else {
++                SetPixel(px, y + i, gray);
++            }
++        }
++    }
++}
++
++void Ssd1327Display::FillCircle(int cx, int cy, int r, uint8_t gray) {
++    for (int dy = -r; dy <= r; dy++) {
++        int dx = static_cast<int>(sqrtf(static_cast<float>(r * r - dy * dy)) + 0.5f);
++        for (int px = cx - dx; px <= cx + dx; px++) SetPixel(px, cy + dy, gray);
++    }
++}
++
++// Soft glow = concentric rounded rects, dimmer outwards
++void Ssd1327Display::GlowRoundRect(int x, int y, int w, int h, int r, uint8_t core, int layers) {
++    for (int i = layers; i >= 1; i--) {
++        int g = std::max(1, static_cast<int>(core) * (layers - i + 1) / (layers + 2) / 2);
++        FillRoundRect(x - i, y - i, w + 2 * i, h + 2 * i, r + i, static_cast<uint8_t>(g), true);
++    }
++    FillRoundRect(x, y, w, h, r, core, false);
++}
++
++int Ssd1327Display::TextWidth(const std::string& text) const {
++    int n = 0;
++    for (unsigned char c : text) {
++        if (c >= 0x80 && c < 0xC0) continue;  // UTF-8 continuation byte
++        if (c >= 0xC0 || (c >= 32 && c <= 126)) n++;
++    }
++    return n > 0 ? n * 6 - 1 : 0;
++}
++
++void Ssd1327Display::DrawText(int x, int y, const std::string& text, uint8_t gray, int clip_x0, int clip_x1) {
++    for (unsigned char c : text) {
++        if (c >= 0x80 && c < 0xC0) continue;
++        if (c >= 0xC0) c = '?';  // non-ASCII glyphs are not in this font
++        if (c < 32 || c > 126) continue;
++        const uint8_t* glyph = &kFont5x7[(c - 32) * 5];
++        for (int col = 0; col < 5; col++) {
++            int px = x + col;
++            if (px >= clip_x0 && px < clip_x1) {
++                for (int row = 0; row < 8; row++) {  // row 7 = descenders (g, y, p...)
++                    if (glyph[col] & (1 << row)) SetPixel(px, y + row, gray);
++                }
++            }
++        }
++        x += 6;
++    }
++}
++
++// ---------------------------------------------------------------------------
++//  UI
++// ---------------------------------------------------------------------------
++void Ssd1327Display::RenderTaskEntry(void* arg) {
++    static_cast<Ssd1327Display*>(arg)->RenderLoop();
++    vTaskDelete(nullptr);
++}
++
++Ssd1327Display::Scene Ssd1327Display::DeriveScene() const {
++    switch (Application::GetInstance().GetDeviceState()) {
++        case kDeviceStateListening:
++            return Scene::Listening;
++        case kDeviceStateSpeaking:
++            return Scene::Speaking;
++        case kDeviceStateStarting:
++        case kDeviceStateWifiConfiguring:
++        case kDeviceStateConnecting:
++        case kDeviceStateUpgrading:
++        case kDeviceStateActivating:
++            return Scene::Thinking;
++        default:
++            return Scene::Idle;
++    }
++}
++
++void Ssd1327Display::PollSystem(int64_t now_ms) {
++    if (now_ms - last_status_poll_ms_ < 2000) return;
++    last_status_poll_ms_ = now_ms;
++
++    int bars = 0;
++    wifi_ap_record_t ap = {};
++    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
++        int rssi = ap.rssi;
++        bars = rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0;
++    }
++
++    int level = 0;
++    bool charging = false, discharging = false;
++    bool have_battery = Board::GetInstance().GetBatteryLevel(level, charging, discharging);
++
++    DisplayLockGuard lock(this);
++    wifi_bars_ = bars;
++    battery_pct_ = have_battery ? std::max(0, std::min(100, level)) : -1;
++    charging_ = charging;
++}
++
++void Ssd1327Display::DrawStatusBar(int64_t now_ms) {
++    (void)now_ms;
++    // clock
++    char clock_text[8] = "--:--";
++    time_t now = time(nullptr);
++    struct tm tm_now;
++    localtime_r(&now, &tm_now);
++    if (tm_now.tm_year >= 2025 - 1900) {
++        snprintf(clock_text, sizeof(clock_text), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
++    }
++    DrawText(3, 3, clock_text, 10, 0, width_);
++
++    // title chip
++    FillRoundRect(46, 1, 36, 10, 5, 3);
++    std::string chip = "AI";
++    DrawText(46 + (36 - TextWidth(chip)) / 2, 3, chip, 13, 0, width_);
++
++    // wifi bars
++    for (int i = 0; i < 4; i++) {
++        int bh = 2 + i * 2;
++        FillRect(88 + i * 4, 10 - bh, 3, bh, i < wifi_bars_ ? 13 : 3);
++    }
++
++    // battery
++    if (battery_pct_ >= 0) {
++        FillRoundRect(108, 3, 16, 8, 2, 9);
++        FillRoundRect(109, 4, 14, 6, 1, 0);
++        FillRect(124, 5, 2, 4, 9);
++        int fw = battery_pct_ * 12 / 100;
++        FillRect(110, 5, fw, 4, (battery_pct_ < 20 && !charging_) ? 15 : 12);
++    }
++
++    // gradient divider
++    for (int x = 0; x < width_; x++) {
++        int d = abs(x - width_ / 2);
++        SetPixel(x, kStatusLineY, static_cast<uint8_t>(std::max(1, 7 - d / 10)));
++    }
++}
++
++void Ssd1327Display::DrawEyes(float open, float gaze_x, float gaze_y, int eye_w, int eye_h, uint8_t col,
++                              bool happy_arc) {
++    int cy = 46 + static_cast<int>(gaze_y);
++    int lx = 38 + static_cast<int>(gaze_x) - eye_w / 2;
++    int rx = 90 + static_cast<int>(gaze_x) - eye_w / 2;
++
++    if (happy_arc) {
++        for (int e = 0; e < 2; e++) {
++            int x0 = e == 0 ? lx : rx;
++            for (int i = 0; i < eye_w; i++) {
++                float u = (2.0f * i / (eye_w - 1)) - 1.0f;
++                int yy = cy - eye_h / 4 + static_cast<int>(u * u * (eye_h / 3.0f));
++                for (int k = 0; k < 4; k++) SetPixelMax(x0 + i, yy + k, k == 1 || k == 2 ? col : col / 3);
++            }
++        }
++        return;
++    }
++
++    int hgt = std::max(3, static_cast<int>(eye_h * open));
++    int y = cy - hgt / 2;
++    int r = std::min(hgt / 2, 10);
++    GlowRoundRect(lx, y, eye_w, hgt, r, col, 4);
++    GlowRoundRect(rx, y, eye_w, hgt, r, col, 4);
++    if (hgt > 14) {  // little shine
++        FillRoundRect(lx + 4, y + 4, 6, 4, 2, 15);
++        FillRoundRect(rx + 4, y + 4, 6, 4, 2, 15);
++    }
++}
++
++void Ssd1327Display::DrawSceneIdle(int64_t t) {
++    float breathe = 0.5f + 0.5f * sinf(t / 900.0f);
++    int col = 11 + static_cast<int>(breathe * 4);
++    float gx = sinf(t / 2300.0f) * 5.0f;
++    float gy = sinf(t / 1700.0f) * 2.0f;
++
++    int phase = static_cast<int>(t % 4200);
++    float open = 1.0f;
++    if (phase > 4000) {  // blink
++        float k = (phase - 4000) / 200.0f;
++        open = fabsf(1.0f - 2.0f * k) * 0.9f + 0.1f;
++    }
++
++    int ew = 28, eh = 32;
++    bool arc = false;
++    switch (mood_) {
++        case Mood::Happy:     arc = true; break;
++        case Mood::Sad:       gy += 5; open *= 0.75f; col = std::max(6, col - 4); break;
++        case Mood::Angry:     open *= 0.55f; col = 15; break;
++        case Mood::Surprised: ew = 32; eh = 38; open = 1.0f; break;
++        case Mood::Thinking:  gx += 8; gy -= 4; break;
++        case Mood::Sleepy:    open *= 0.3f; col = std::max(5, col - 3); break;
++        default: break;
++    }
++    DrawEyes(open, gx, gy, ew, eh, static_cast<uint8_t>(col), arc);
++}
++
++void Ssd1327Display::DrawSceneListening(int64_t t) {
++    DrawEyes(1.0f, 0, -14, 22, 16, 12, false);
++    const int bars = 17, bw = 4, gap = 3;
++    int total = bars * bw + (bars - 1) * gap;
++    int x0 = (width_ - total) / 2;
++    for (int i = 0; i < bars; i++) {
++        float env = 1.0f - fabsf((i - bars / 2) / static_cast<float>(bars / 2)) * 0.6f;
++        float v = 0.5f + 0.5f * sinf(t / 110.0f + i * 0.9f) * sinf(t / 330.0f + i * 0.37f);
++        int hgt = 4 + static_cast<int>(v * env * 22);
++        int y = 66 - hgt / 2;
++        int g = 6 + (hgt * 9) / 26;
++        FillRoundRect(x0 + i * (bw + gap), y, bw, hgt, 2, static_cast<uint8_t>(std::min(15, g)));
++    }
++}
++
++void Ssd1327Display::DrawSceneThinking(int64_t t) {
++    float gx = sinf(t / 600.0f) * 6.0f;
++    DrawEyes(0.35f, gx, -10, 28, 30, 12, false);
++    for (int i = 0; i < 3; i++) {
++        float ph = fmodf(t / 700.0f - i * 0.18f, 1.0f);
++        if (ph < 0) ph += 1.0f;
++        float bounce = sinf(ph * static_cast<float>(M_PI));
++        int y = 70 - static_cast<int>(bounce * 8);
++        int r = 3 + static_cast<int>(bounce * 2);
++        uint8_t g = static_cast<uint8_t>(5 + bounce * 10);
++        FillCircle(50 + i * 14, y, r, g);
++    }
++}
++
++void Ssd1327Display::DrawSceneSpeaking(int64_t t) {
++    DrawEyes(0.85f, 0, -12, 24, 22, 13, mood_ == Mood::Happy);
++    float amp = 2.0f + 8.0f * (0.5f + 0.5f * sinf(t / 140.0f) * sinf(t / 410.0f + 1.0f));
++    int cx = width_ / 2, cy = 68;
++    for (int x = -26; x <= 26; x++) {
++        float f = 1.0f - (abs(x) / 26.0f);
++        int yy = cy + static_cast<int>(sinf(x * 0.35f + t / 90.0f) * amp * f);
++        SetPixelMax(cx + x, yy, 15);
++        SetPixelMax(cx + x, yy + 1, 10);
++        SetPixelMax(cx + x, yy - 1, 6);
++    }
++}
++
++std::string Ssd1327Display::CaptionText(Scene scene) {
++    int64_t now_ms = esp_timer_get_time() / 1000;
++    if (!notification_.empty() && now_ms < notification_until_ms_ && IsAscii(notification_)) {
++        return notification_;
++    }
++    if (scene == Scene::Thinking && !status_.empty() && IsAscii(status_)) {
++        return status_;
++    }
++    if (scene != Scene::Thinking && !chat_.empty() && IsAscii(chat_)) {
++        return chat_;
++    }
++    switch (scene) {
++        case Scene::Listening: return "Listening...";
++        case Scene::Thinking:  return "Thinking...";
++        case Scene::Speaking:  return "Speaking...";
++        default:               return "Ready";
++    }
++}
++
++void Ssd1327Display::DrawCaption(int64_t t) {
++    FillRoundRect(6, kCaptionY, 116, 12, 6, 2);
++    std::string text = CaptionText(scene_);
++    int tw = TextWidth(text);
++    const int inner0 = 12, inner1 = 116;  // clip area inside the pill
++    const int inner_w = inner1 - inner0;
++    if (tw <= inner_w) {
++        DrawText(inner0 + (inner_w - tw) / 2, kCaptionY + 2, text, 14, inner0, inner1);
++    } else {  // marquee for long text
++        int period = tw + 36;
++        int offset = static_cast<int>((t / 55) % period);
++        DrawText(inner0 - offset, kCaptionY + 2, text, 14, inner0, inner1);
++        DrawText(inner0 - offset + period, kCaptionY + 2, text, 14, inner0, inner1);
++    }
++}
++
++void Ssd1327Display::RenderLoop() {
++    while (running_) {
++        if (pending_power_ >= 0) {
++            WriteCommand(pending_power_ == 0 ? 0xAE : 0xAF);
++            sleeping_ = (pending_power_ == 0);
++            pending_power_ = -1;
++        }
++        if (sleeping_) {
++            vTaskDelay(pdMS_TO_TICKS(200));
++            continue;
++        }
++
++        int64_t now_ms = esp_timer_get_time() / 1000;
++        PollSystem(now_ms);
++
++        {
++            DisplayLockGuard lock(this);
++            Scene s = DeriveScene();
++            if (s != scene_) {
++                last_scene_ = scene_;
++                scene_ = s;
++                scene_since_ms_ = now_ms;
++            }
++
++            Clear(0);
++            DrawStatusBar(now_ms);
++            switch (scene_) {
++                case Scene::Idle:      DrawSceneIdle(now_ms); break;
++                case Scene::Listening: DrawSceneListening(now_ms); break;
++                case Scene::Thinking:  DrawSceneThinking(now_ms); break;
++                case Scene::Speaking:  DrawSceneSpeaking(now_ms); break;
++            }
++            DrawCaption(now_ms);
++        }
++
++        // fade-in on scene change using the panel's contrast register
++        int64_t since = now_ms - scene_since_ms_;
++        if (since < 250) {
++            SetContrast(static_cast<uint8_t>(0x20 + EaseOut(since / 250.0f) * (0x7F - 0x20)));
++        } else {
++            SetContrast(0x7F);
++        }
++
++        Flush();
++        // I2C is slow (~140 ms/frame at 400 kHz), so only wait for what is left of the frame budget
++        int64_t spent = esp_timer_get_time() / 1000 - now_ms;
++        vTaskDelay(pdMS_TO_TICKS(std::max<int64_t>(10, kFrameMs - spent)));
++    }
++}
+diff --git a/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.h b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.h
+new file mode 100644
+index 00000000..7802d3e9
+--- /dev/null
++++ b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.h
+@@ -0,0 +1,115 @@
++#ifndef SSD1327_DISPLAY_H
++#define SSD1327_DISPLAY_H
++
++#include <driver/gpio.h>
++#include <driver/i2c_master.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/semphr.h>
++#include <freertos/task.h>
++
++#include <string>
++
++#include "display/display.h"
++
++// Custom 128x96, 16-gray SSD1327 OLED (I2C) with a modern "assistant face" UI.
++// Does not use LVGL: draws into a 4-bit framebuffer and pushes it over I2C.
++class Ssd1327Display : public Display {
++public:
++    struct Config {
++        i2c_master_bus_handle_t bus;  // already created by the board
++        uint8_t addr;                 // 7-bit address, 0 = auto-detect (0x3C, then 0x3D)
++        uint32_t speed_hz;            // 400000 (safe) .. 1000000 (faster, try it)
++        gpio_num_t rst;               // GPIO_NUM_NC if the module has no RST pin
++        int width;       // 128
++        int height;      // 96
++        uint8_t remap;   // SSD1327 remap register value (orientation)
++        uint8_t row_offset;
++        bool swap_nibble;
++    };
++
++    explicit Ssd1327Display(const Config& config);
++    ~Ssd1327Display() override;
++
++    void SetStatus(const char* status) override;
++    void ShowNotification(const char* notification, int duration_ms = 3000) override;
++    void ShowNotification(const std::string& notification, int duration_ms = 3000) override {
++        ShowNotification(notification.c_str(), duration_ms);
++    }
++    bool SetEmotion(const char* emotion) override;
++    void SetChatMessage(const char* role, const char* content) override;
++    void ClearChatMessages() override;
++    void UpdateStatusBar(bool update_all = false) override;
++    void SetPowerSaveMode(bool on) override;
++
++private:
++    enum class Scene { Idle, Listening, Thinking, Speaking };
++    enum class Mood { Neutral, Happy, Sad, Angry, Surprised, Thinking, Sleepy };
++
++    Config cfg_;
++    i2c_master_dev_handle_t dev_ = nullptr;
++    uint8_t* tx_buf_ = nullptr;  // [0x40 data-control byte][framebuffer...] sent in one I2C transfer
++    uint8_t* fb_ = nullptr;      // 4-bit framebuffer (2 pixels per byte) = tx_buf_ + 1
++    size_t fb_size_ = 0;
++    int err_count_ = 0;
++
++    SemaphoreHandle_t mutex_ = nullptr;
++    TaskHandle_t task_ = nullptr;
++    volatile bool running_ = true;
++    volatile bool sleeping_ = false;
++    volatile int pending_power_ = -1;  // 0 = turn panel off, 1 = on (handled by render task)
++
++    // UI state (guarded by mutex_)
++    std::string status_;
++    std::string chat_;
++    std::string notification_;
++    int64_t notification_until_ms_ = 0;
++    Mood mood_ = Mood::Neutral;
++    Scene scene_ = Scene::Idle;
++    Scene last_scene_ = Scene::Idle;
++    int64_t scene_since_ms_ = 0;
++    int wifi_bars_ = 0;
++    int battery_pct_ = -1;  // -1 = unknown
++    bool charging_ = false;
++    int64_t last_status_poll_ms_ = 0;
++    uint8_t contrast_ = 0x7F;
++
++    bool Lock(int timeout_ms = 0) override;
++    void Unlock() override;
++
++    // low level
++    void ResetPanel();
++    void SendCommands(const uint8_t* cmds, size_t len);
++    void WriteCommand(uint8_t cmd);
++    void WriteCommand(uint8_t cmd, uint8_t a);
++    void WriteCommand(uint8_t cmd, uint8_t a, uint8_t b);
++    void InitPanel();
++    void Flush();
++    void SetContrast(uint8_t value);
++
++    // drawing
++    void Clear(uint8_t gray);
++    void SetPixel(int x, int y, uint8_t gray);
++    void SetPixelMax(int x, int y, uint8_t gray);
++    void FillRect(int x, int y, int w, int h, uint8_t gray);
++    void FillRoundRect(int x, int y, int w, int h, int r, uint8_t gray, bool max_blend = false);
++    void FillCircle(int cx, int cy, int r, uint8_t gray);
++    void DrawText(int x, int y, const std::string& text, uint8_t gray, int clip_x0, int clip_x1);
++    int TextWidth(const std::string& text) const;
++    void GlowRoundRect(int x, int y, int w, int h, int r, uint8_t core, int layers);
++
++    // ui
++    static void RenderTaskEntry(void* arg);
++    void RenderLoop();
++    void PollSystem(int64_t now_ms);
++    Scene DeriveScene() const;
++    void DrawStatusBar(int64_t now_ms);
++    void DrawEyes(float open, float gaze_x, float gaze_y, int eye_w, int eye_h, uint8_t col, bool happy_arc);
++    void DrawSceneIdle(int64_t t);
++    void DrawSceneListening(int64_t t);
++    void DrawSceneThinking(int64_t t);
++    void DrawSceneSpeaking(int64_t t);
++    void DrawCaption(int64_t t);
++    std::string CaptionText(Scene scene);
++};
++
++#endif  // SSD1327_DISPLAY_H
+diff --git a/main/boards/bread-compact-wifi-ssd1327/ssd1327_font5x7.h b/main/boards/bread-compact-wifi-ssd1327/ssd1327_font5x7.h
+new file mode 100644
+index 00000000..07a77514
+--- /dev/null
++++ b/main/boards/bread-compact-wifi-ssd1327/ssd1327_font5x7.h
+@@ -0,0 +1,107 @@
++// 5x7 ASCII font (chars 32..126), column-major, bit0 = top row.
++// Glyph data taken from the Adafruit GFX Library "glcdfont.c"
++// Copyright (c) 2012 Adafruit Industries. BSD License (see Adafruit-GFX-Library/license.txt).
++#ifndef SSD1327_FONT5X7_H
++#define SSD1327_FONT5X7_H
++
++#include <stdint.h>
++
++static const uint8_t kFont5x7[95 * 5] = {
++    0x00, 0x00, 0x00, 0x00, 0x00,  //  
++    0x00, 0x00, 0x5F, 0x00, 0x00,  // !
++    0x00, 0x07, 0x00, 0x07, 0x00,  // "
++    0x14, 0x7F, 0x14, 0x7F, 0x14,  // #
++    0x24, 0x2A, 0x7F, 0x2A, 0x12,  // $
++    0x23, 0x13, 0x08, 0x64, 0x62,  // %
++    0x36, 0x49, 0x56, 0x20, 0x50,  // &
++    0x00, 0x08, 0x07, 0x03, 0x00,  // '
++    0x00, 0x1C, 0x22, 0x41, 0x00,  // (
++    0x00, 0x41, 0x22, 0x1C, 0x00,  // )
++    0x2A, 0x1C, 0x7F, 0x1C, 0x2A,  // *
++    0x08, 0x08, 0x3E, 0x08, 0x08,  // +
++    0x00, 0x80, 0x70, 0x30, 0x00,  // ,
++    0x08, 0x08, 0x08, 0x08, 0x08,  // -
++    0x00, 0x00, 0x60, 0x60, 0x00,  // .
++    0x20, 0x10, 0x08, 0x04, 0x02,  // /
++    0x3E, 0x51, 0x49, 0x45, 0x3E,  // 0
++    0x00, 0x42, 0x7F, 0x40, 0x00,  // 1
++    0x72, 0x49, 0x49, 0x49, 0x46,  // 2
++    0x21, 0x41, 0x49, 0x4D, 0x33,  // 3
++    0x18, 0x14, 0x12, 0x7F, 0x10,  // 4
++    0x27, 0x45, 0x45, 0x45, 0x39,  // 5
++    0x3C, 0x4A, 0x49, 0x49, 0x31,  // 6
++    0x41, 0x21, 0x11, 0x09, 0x07,  // 7
++    0x36, 0x49, 0x49, 0x49, 0x36,  // 8
++    0x46, 0x49, 0x49, 0x29, 0x1E,  // 9
++    0x00, 0x00, 0x14, 0x00, 0x00,  // :
++    0x00, 0x40, 0x34, 0x00, 0x00,  // ;
++    0x00, 0x08, 0x14, 0x22, 0x41,  // <
++    0x14, 0x14, 0x14, 0x14, 0x14,  // =
++    0x00, 0x41, 0x22, 0x14, 0x08,  // >
++    0x02, 0x01, 0x59, 0x09, 0x06,  // ?
++    0x3E, 0x41, 0x5D, 0x59, 0x4E,  // @
++    0x7C, 0x12, 0x11, 0x12, 0x7C,  // A
++    0x7F, 0x49, 0x49, 0x49, 0x36,  // B
++    0x3E, 0x41, 0x41, 0x41, 0x22,  // C
++    0x7F, 0x41, 0x41, 0x41, 0x3E,  // D
++    0x7F, 0x49, 0x49, 0x49, 0x41,  // E
++    0x7F, 0x09, 0x09, 0x09, 0x01,  // F
++    0x3E, 0x41, 0x41, 0x51, 0x73,  // G
++    0x7F, 0x08, 0x08, 0x08, 0x7F,  // H
++    0x00, 0x41, 0x7F, 0x41, 0x00,  // I
++    0x20, 0x40, 0x41, 0x3F, 0x01,  // J
++    0x7F, 0x08, 0x14, 0x22, 0x41,  // K
++    0x7F, 0x40, 0x40, 0x40, 0x40,  // L
++    0x7F, 0x02, 0x1C, 0x02, 0x7F,  // M
++    0x7F, 0x04, 0x08, 0x10, 0x7F,  // N
++    0x3E, 0x41, 0x41, 0x41, 0x3E,  // O
++    0x7F, 0x09, 0x09, 0x09, 0x06,  // P
++    0x3E, 0x41, 0x51, 0x21, 0x5E,  // Q
++    0x7F, 0x09, 0x19, 0x29, 0x46,  // R
++    0x26, 0x49, 0x49, 0x49, 0x32,  // S
++    0x03, 0x01, 0x7F, 0x01, 0x03,  // T
++    0x3F, 0x40, 0x40, 0x40, 0x3F,  // U
++    0x1F, 0x20, 0x40, 0x20, 0x1F,  // V
++    0x3F, 0x40, 0x38, 0x40, 0x3F,  // W
++    0x63, 0x14, 0x08, 0x14, 0x63,  // X
++    0x03, 0x04, 0x78, 0x04, 0x03,  // Y
++    0x61, 0x59, 0x49, 0x4D, 0x43,  // Z
++    0x00, 0x7F, 0x41, 0x41, 0x41,  // [
++    0x02, 0x04, 0x08, 0x10, 0x20,  // backslash
++    0x00, 0x41, 0x41, 0x41, 0x7F,  // ]
++    0x04, 0x02, 0x01, 0x02, 0x04,  // ^
++    0x40, 0x40, 0x40, 0x40, 0x40,  // _
++    0x00, 0x03, 0x07, 0x08, 0x00,  // `
++    0x20, 0x54, 0x54, 0x78, 0x40,  // a
++    0x7F, 0x28, 0x44, 0x44, 0x38,  // b
++    0x38, 0x44, 0x44, 0x44, 0x28,  // c
++    0x38, 0x44, 0x44, 0x28, 0x7F,  // d
++    0x38, 0x54, 0x54, 0x54, 0x18,  // e
++    0x00, 0x08, 0x7E, 0x09, 0x02,  // f
++    0x18, 0xA4, 0xA4, 0x9C, 0x78,  // g
++    0x7F, 0x08, 0x04, 0x04, 0x78,  // h
++    0x00, 0x44, 0x7D, 0x40, 0x00,  // i
++    0x20, 0x40, 0x40, 0x3D, 0x00,  // j
++    0x7F, 0x10, 0x28, 0x44, 0x00,  // k
++    0x00, 0x41, 0x7F, 0x40, 0x00,  // l
++    0x7C, 0x04, 0x78, 0x04, 0x78,  // m
++    0x7C, 0x08, 0x04, 0x04, 0x78,  // n
++    0x38, 0x44, 0x44, 0x44, 0x38,  // o
++    0xFC, 0x18, 0x24, 0x24, 0x18,  // p
++    0x18, 0x24, 0x24, 0x18, 0xFC,  // q
++    0x7C, 0x08, 0x04, 0x04, 0x08,  // r
++    0x48, 0x54, 0x54, 0x54, 0x24,  // s
++    0x04, 0x04, 0x3F, 0x44, 0x24,  // t
++    0x3C, 0x40, 0x40, 0x20, 0x7C,  // u
++    0x1C, 0x20, 0x40, 0x20, 0x1C,  // v
++    0x3C, 0x40, 0x30, 0x40, 0x3C,  // w
++    0x44, 0x28, 0x10, 0x28, 0x44,  // x
++    0x4C, 0x90, 0x90, 0x90, 0x7C,  // y
++    0x44, 0x64, 0x54, 0x4C, 0x44,  // z
++    0x00, 0x08, 0x36, 0x41, 0x00,  // {
++    0x00, 0x00, 0x77, 0x00, 0x00,  // |
++    0x00, 0x41, 0x36, 0x08, 0x00,  // }
++    0x02, 0x01, 0x02, 0x04, 0x02,  // ~
++};
++
++#endif  // SSD1327_FONT5X7_H
