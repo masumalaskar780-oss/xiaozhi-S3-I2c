@@ -1,0 +1,50 @@
+name: Build Xiaozhi SSD1327
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Variant: s3zero = Waveshare ESP32-S3-Zero (4MB flash, 2MB PSRAM)"
+        type: choice
+        default: bread-compact-wifi-ssd1327-s3zero
+        options:
+          - bread-compact-wifi-ssd1327-s3zero
+          - bread-compact-wifi-ssd1327
+          - bread-compact-wifi-ssd1327-8mb
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - name: Checkout this repo (contains the patch)
+        uses: actions/checkout@v7
+        with:
+          path: patchrepo
+
+      - name: Get Xiaozhi source and apply patch
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          git clone https://github.com/78/xiaozhi-esp32.git xiaozhi
+          cd xiaozhi
+          git checkout 8b51b12
+          git apply ../patchrepo/xiaozhi-ssd1327.patch
+
+      - name: Build firmware
+        shell: bash
+        working-directory: xiaozhi
+        run: |
+          source "$IDF_PATH/export.sh"
+          python scripts/build.py bread-compact-wifi-ssd1327 --name "${{ inputs.variant }}"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: xiaozhi-ssd1327-${{ inputs.variant }}
+          path: xiaozhi/build/merged-binary.bin
+          if-no-files-found: error
