@@ -29,10 +29,10 @@ index b39e5a94..73fbd353 100644
          depends on IDF_TARGET_ESP32S3
 diff --git a/main/boards/bread-compact-wifi-ssd1327/bread_compact_wifi_ssd1327_board.cc b/main/boards/bread-compact-wifi-ssd1327/bread_compact_wifi_ssd1327_board.cc
 new file mode 100644
-index 00000000..36780087
+index 00000000..85a8fbb0
 --- /dev/null
 +++ b/main/boards/bread-compact-wifi-ssd1327/bread_compact_wifi_ssd1327_board.cc
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,81 @@
 +#include "wifi_board.h"
 +#include "codecs/no_audio_codec.h"
 +#include "application.h"
@@ -74,6 +74,7 @@ index 00000000..36780087
 +        cfg.addr = DISPLAY_I2C_ADDR;
 +        cfg.speed_hz = DISPLAY_I2C_SPEED_HZ;
 +        cfg.rst = DISPLAY_RST_PIN;
++        cfg.com_offset = DISPLAY_COM_OFFSET;
 +        cfg.width = DISPLAY_WIDTH;
 +        cfg.height = DISPLAY_HEIGHT;
 +        cfg.remap = DISPLAY_REMAP;
@@ -115,10 +116,10 @@ index 00000000..36780087
 +DECLARE_BOARD(BreadCompactWifiSsd1327Board);
 diff --git a/main/boards/bread-compact-wifi-ssd1327/config.h b/main/boards/bread-compact-wifi-ssd1327/config.h
 new file mode 100644
-index 00000000..03cb8774
+index 00000000..5cd27da7
 --- /dev/null
 +++ b/main/boards/bread-compact-wifi-ssd1327/config.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,39 @@
 +#ifndef _BOARD_CONFIG_H_
 +#define _BOARD_CONFIG_H_
 +
@@ -134,8 +135,8 @@ index 00000000..03cb8774
 +#define AUDIO_I2S_MIC_GPIO_SCK  GPIO_NUM_5    // INMP441 SCK
 +#define AUDIO_I2S_MIC_GPIO_DIN  GPIO_NUM_6    // INMP441 SD
 +#define AUDIO_I2S_SPK_GPIO_DOUT GPIO_NUM_7    // MAX98357 DIN
-+#define AUDIO_I2S_SPK_GPIO_BCLK GPIO_NUM_15   // MAX98357 BCLK
-+#define AUDIO_I2S_SPK_GPIO_LRCK GPIO_NUM_16   // MAX98357 LRC
++#define AUDIO_I2S_SPK_GPIO_BCLK GPIO_NUM_8    // MAX98357 BCLK
++#define AUDIO_I2S_SPK_GPIO_LRCK GPIO_NUM_9    // MAX98357 LRC
 +
 +// ---- Button ----
 +#define BOOT_BUTTON_GPIO        GPIO_NUM_0
@@ -143,7 +144,7 @@ index 00000000..03cb8774
 +// ---- Display: 1.32" SSD1327 128x96, 16 gray, I2C ----
 +#define DISPLAY_SDA_PIN         GPIO_NUM_11   // OLED SDA (DIN)
 +#define DISPLAY_SCL_PIN         GPIO_NUM_12   // OLED SCL (CLK)
-+#define DISPLAY_RST_PIN         GPIO_NUM_NC   // optional: GPIO_NUM_8 if the module has RST wired
++#define DISPLAY_RST_PIN         GPIO_NUM_NC   // optional: GPIO_NUM_10 if the module has RST wired
 +#define DISPLAY_I2C_ADDR        0x00          // 0 = auto-detect (0x3C / 0x3D), or force 0x3C / 0x3D
 +#define DISPLAY_I2C_SPEED_HZ    400000        // safe default; try 800000 or 1000000 for smoother animation
 +
@@ -152,7 +153,9 @@ index 00000000..03cb8774
 +
 +// If the picture is mirrored / upside down / shifted, tune these 3:
 +#define DISPLAY_REMAP           0x51   // try 0x41, 0x52, 0x42
-+#define DISPLAY_ROW_OFFSET      0x00   // try 0x20 if image is shifted vertically
++#define DISPLAY_ROW_OFFSET      0x00   // RAM row start (normally leave 0)
++#define DISPLAY_COM_OFFSET      0x20   // vertical position: 0x20 for this 128x96 module.
++                                       // image still too low -> increase, too high / top cut -> decrease
 +#define DISPLAY_SWAP_NIBBLE     false  // true if pixels look doubled / garbled
 +
 +#endif // _BOARD_CONFIG_H_
@@ -191,7 +194,7 @@ index 00000000..81371bdf
 \ No newline at end of file
 diff --git a/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.cc b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.cc
 new file mode 100644
-index 00000000..f45cf1a6
+index 00000000..92024744
 --- /dev/null
 +++ b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.cc
 @@ -0,0 +1,618 @@
@@ -344,7 +347,7 @@ index 00000000..f45cf1a6
 +    WriteCommand(0x81, contrast_);                             // contrast
 +    WriteCommand(0xA0, cfg_.remap);                            // remap / orientation
 +    WriteCommand(0xA1, 0x00);                                  // start line
-+    WriteCommand(0xA2, 0x00);                                  // display offset
++    WriteCommand(0xA2, cfg_.com_offset);                       // display offset (vertical position)
 +    WriteCommand(0xA4);                                        // normal display
 +    WriteCommand(0xA8, height_ - 1);                           // mux ratio
 +    WriteCommand(0xAB, 0x01);                                  // internal VDD regulator
@@ -815,10 +818,10 @@ index 00000000..f45cf1a6
 +}
 diff --git a/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.h b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.h
 new file mode 100644
-index 00000000..7802d3e9
+index 00000000..d6669352
 --- /dev/null
 +++ b/main/boards/bread-compact-wifi-ssd1327/ssd1327_display.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,116 @@
 +#ifndef SSD1327_DISPLAY_H
 +#define SSD1327_DISPLAY_H
 +
@@ -841,6 +844,7 @@ index 00000000..7802d3e9
 +        uint8_t addr;                 // 7-bit address, 0 = auto-detect (0x3C, then 0x3D)
 +        uint32_t speed_hz;            // 400000 (safe) .. 1000000 (faster, try it)
 +        gpio_num_t rst;               // GPIO_NUM_NC if the module has no RST pin
++        uint8_t com_offset;           // 0xA2 display offset (vertical position of the 96-row panel)
 +        int width;       // 128
 +        int height;      // 96
 +        uint8_t remap;   // SSD1327 remap register value (orientation)
